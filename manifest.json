@@ -1,0 +1,14 @@
+{
+    "name": "FullTheme",
+    "description": "Local color theme for Discord: background, surface, text, accent, danger, success, border. Only you see it.",
+    "authors": [
+        {
+            "name": "you"
+        }
+    ],
+    "main": "index.js",
+    "hash": "d65930a34412623b75ff95b96628478d49e56f6cc91af31948a28507cf23183c",
+    "vendetta": {
+        "icon": "ic_paint_palette_24px"
+    }
+}
