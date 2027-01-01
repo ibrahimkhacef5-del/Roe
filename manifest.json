@@ -1,0 +1,10 @@
+{
+  "name": "FullTheme",
+  "description": "Full UI theme: colors, text size, fonts, everywhere. With color pickers.",
+  "authors": [{ "name": "you" }],
+  "main": "index.js",
+  "hash": "c845b4c21d948145387c9fd5e5d2785ce04f366fba3aa8552dc1e9bc2135be5c",
+  "vendetta": {
+    "icon": "ic_paintbrush_24px"
+  }
+}
