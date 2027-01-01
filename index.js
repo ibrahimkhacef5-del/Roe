@@ -1,5 +1,5 @@
 (function () {
-    // FullTheme: local color theme for Discord. Only you see it.
+    // FullTheme: complete local UI theme for Discord (Revenge/Endcord Mobile/Bunny).
     // Same style as EnhancedDecor: ES6 with var, no async/classes/const/let, starts with "("
     "use strict";
     var metro = vendetta.metro;
@@ -8,14 +8,14 @@
     var RN = common.ReactNative;
     var h = React.createElement;
     var after = vendetta.patcher.after;
-    var instead = vendetta.patcher.instead;
+    var before = vendetta.patcher.before;
     var storage = vendetta.plugin.storage;
     var log = vendetta.logger || console;
     var G = typeof globalThis !== "undefined" ? globalThis : global;
 
     var NAME = "FullTheme";
 
-    // Default palette
+    // ---------- defaults ----------
     var DEFAULTS = {
         bg: "#1e1f22",
         surface: "#2b2d31",
@@ -25,11 +25,14 @@
         accent: "#5865f2",
         danger: "#ed4245",
         success: "#3ba55d",
-        border: "#444444"
+        border: "#444444",
+        fontSize: 14,
+        radius: 8,
+        fontFamily: "",
+        bgImage: ""
     };
 
-    // Settings keys shown in the UI, in order
-    var KEYS = [
+    var COLOR_KEYS = [
         ["bg", "Background"],
         ["surface", "Surface / cards"],
         ["surfaceAlt", "Surface alt"],
@@ -41,8 +44,16 @@
         ["border", "Border"]
     ];
 
-    // Semantic color names -> our setting keys.
-    // Names verified against Discord Android's semanticColors; fall back to defaults if missing.
+    var NUMBER_KEYS = [
+        ["fontSize", "Font size (px)", 10, 24, 1],
+        ["radius", "Border radius (px)", 0, 28, 1]
+    ];
+
+    var TEXT_KEYS = [
+        ["fontFamily", "Font family", "system-ui, sans-serif"],
+        ["bgImage", "Background image URL", "https://…/bg.jpg"]
+    ];
+
     var SEMANTIC_MAP = {
         BACKGROUND_PRIMARY: "bg",
         BACKGROUND_BASE_LOWER: "bg",
@@ -53,19 +64,25 @@
         BACKGROUND_MOD_NORMAL: "surface",
         BACKGROUND_MOD_STRONG: "surfaceAlt",
         BACKGROUND_MODIFIER_ACCENT: "surfaceAlt",
+        BACKGROUND_MODIFIER_SELECTED: "accent",
+        BACKGROUND_MODIFIER_HOVER: "surfaceAlt",
+        BACKGROUND_MODIFIER_PRESSED: "surfaceAlt",
         TEXT_NORMAL: "text",
         TEXT_DEFAULT: "text",
         TEXT_MUTED: "textMuted",
         TEXT_SUBTLE: "textMuted",
+        TEXT_LINK: "accent",
         BRAND_500: "accent",
         BRAND_560: "accent",
+        BRAND_600: "accent",
         STATUS_DANGER: "danger",
         STATUS_SUCCESS: "success",
+        STATUS_WARNING: "danger",
         BORDER_SUBTLE: "border",
-        BORDER_STRONG: "border"
+        BORDER_STRONG: "border",
+        BORDER_PRIMARY: "border"
     };
 
-    // RawColor names -> our setting keys (fallback if semanticColors lookup fails)
     var RAW_MAP = {
         BACKGROUND_PRIMARY: "bg",
         BACKGROUND_SECONDARY: "surface",
@@ -78,7 +95,7 @@
         STATUS_SUCCESS: "success"
     };
 
-    // ---------- storage ----------
+    // ---------- helpers ----------
     function parse(key, fallback) {
         try {
             var v = JSON.parse(storage[key] || "null");
@@ -90,10 +107,10 @@
 
     function hexToInt(hex) {
         if (typeof hex !== "string") return null;
-        var h2 = hex.replace("#", "");
-        if (h2.length === 3) h2 = h2[0] + h2[0] + h2[1] + h2[1] + h2[2] + h2[2];
-        if (h2.length !== 6) return null;
-        var n = parseInt(h2, 16);
+        var s = hex.replace("#", "");
+        if (s.length === 3) s = s[0] + s[0] + s[1] + s[1] + s[2] + s[2];
+        if (s.length !== 6) return null;
+        var n = parseInt(s, 16);
         return isNaN(n) ? null : n;
     }
 
@@ -101,26 +118,73 @@
         return typeof s === "string" && /^#[0-9a-f]{6}$/i.test(s);
     }
 
-    var settings = parse("fulltheme_settings", null);
-    if (!settings || typeof settings !== "object") settings = {};
-    var st = {};
-    KEYS.forEach(function (k) {
-        var key = k[0];
-        st[key] = isHex(settings[key]) ? settings[key] : DEFAULTS[key];
-    });
-
-    function saveSettings() {
-        storage.fulltheme_settings = JSON.stringify(st);
+    function isUrl(s) {
+        return typeof s === "string" && /^(https:\/\/\S+|data:image\/[\w.+-]+;base64,\S+)$/i.test(s);
     }
 
-    // ---------- apply ----------
-    var unpatches = [];
+    function clamp(n, lo, hi) {
+        n = Number(n);
+        if (isNaN(n)) return lo;
+        return Math.max(lo, Math.min(hi, n));
+    }
+
+    // ---------- state ----------
+    var owner = null;
+    var st = {};
+    var savedSt = null; // last saved snapshot
     var listeners = [];
+    var unpatches = [];
+
+    function loadFor(id) {
+        var shared = parse("fulltheme_shared", null);
+        if (!shared || typeof shared !== "object") shared = {};
+        var own = id ? parse("fulltheme_" + id, null) : null;
+        var base = shared;
+        if (own && typeof own === "object") {
+            base = {};
+            Object.keys(shared).forEach(function (k) { base[k] = shared[k]; });
+            Object.keys(own).forEach(function (k) { base[k] = own[k]; });
+        }
+        st = {};
+        COLOR_KEYS.forEach(function (k) {
+            st[k[0]] = isHex(base[k[0]]) ? base[k[0]] : DEFAULTS[k[0]];
+        });
+        NUMBER_KEYS.forEach(function (k) {
+            st[k[0]] = base[k[0]] != null ? clamp(base[k[0]], k[2], k[3]) : DEFAULTS[k[0]];
+        });
+        TEXT_KEYS.forEach(function (k) {
+            st[k[0]] = typeof base[k[0]] === "string" ? base[k[0]] : DEFAULTS[k[0]];
+        });
+        savedSt = JSON.parse(JSON.stringify(st));
+    }
+
+    function saveAll() {
+        storage.fulltheme_shared = JSON.stringify(st);
+        if (owner) storage["fulltheme_" + owner] = JSON.stringify(st);
+        savedSt = JSON.parse(JSON.stringify(st));
+    }
+
+    function discard() {
+        if (savedSt) {
+            st = JSON.parse(JSON.stringify(savedSt));
+            applyAll();
+        }
+    }
 
     function changed() {
         listeners.slice().forEach(function (fn) { fn(); });
     }
 
+    function redraw() {
+        ["UserStore", "UserProfileStore", "ThemeStore"].forEach(function (n) {
+            try {
+                var s = metro.findByStoreName(n);
+                if (s && typeof s.emitChange === "function") s.emitChange();
+            } catch (e) { }
+        });
+    }
+
+    // ---------- apply theme ----------
     function applyTheme() {
         var Theme = metro.findByProps("semanticColors", "rawColors");
         if (Theme && typeof Theme.resolveSemanticColor === "function") {
@@ -132,7 +196,7 @@
                 return v == null ? result : v;
             }));
         }
-        // RawColor fallback: patch the RawColor object's getter if present
+
         var Raw = metro.findByProps("RawColor");
         if (Raw && Raw.RawColor && typeof Raw.RawColor === "object") {
             Object.keys(RAW_MAP).forEach(function (rawName) {
@@ -148,6 +212,53 @@
                 }
             });
         }
+
+        var ThemeStore = metro.findByStoreName("ThemeStore");
+        if (ThemeStore && typeof ThemeStore.getColor === "function") {
+            unpatches.push(after("getColor", ThemeStore, function (args, result) {
+                var name = args[0];
+                var key = SEMANTIC_MAP[name];
+                if (!key) return result;
+                var v = hexToInt(st[key]);
+                return v == null ? result : v;
+            }));
+        }
+
+        var TextMod = RN.Text;
+        if (TextMod && TextMod.render) {
+            unpatches.push(before("render", TextMod, function (args) {
+                var p = args[0];
+                if (!p || !p.style) return;
+                var flat = [].concat(p.style);
+                var next = {};
+                flat.forEach(function (s) { if (s && typeof s === "object") Object.keys(s).forEach(function (k) { next[k] = s[k]; }); });
+                if (st.fontSize) next.fontSize = st.fontSize;
+                if (st.fontFamily) next.fontFamily = st.fontFamily;
+                if (st.radius != null) next.borderRadius = st.radius;
+                args[0] = Object.assign({}, p, { style: next });
+            }));
+        }
+
+        if (st.bgImage) {
+            var Image = RN.Image;
+            if (Image) {
+                var rootDone = false;
+                unpatches.push(after("render", RN.View, function (args, res) {
+                    if (rootDone) return res;
+                    var p = args[0];
+                    if (!p || !p.style) return res;
+                    var flat = [].concat(p.style);
+                    var bg = null;
+                    flat.forEach(function (s) { if (s && typeof s === "object" && (s.flex === 1 || s.flexGrow === 1) && !bg) bg = s; });
+                    if (!bg) return res;
+                    rootDone = true;
+                    var kids = p.children;
+                    return h(RN.View, { style: [bg, { position: "relative" }] },
+                        h(RN.Image, { source: { uri: st.bgImage }, style: { position: "absolute", left: 0, top: 0, right: 0, bottom: 0 }, resizeMode: "cover" }),
+                        kids);
+                }));
+            }
+        }
     }
 
     function removeTheme() {
@@ -156,34 +267,91 @@
         });
     }
 
-    function redraw() {
-        var stores = ["UserStore", "UserProfileStore", "ThemeStore"];
-        stores.forEach(function (n) {
-            try {
-                var s = metro.findByStoreName(n);
-                if (s && typeof s.emitChange === "function") s.emitChange();
-            } catch (e) { }
-        });
-    }
-
-    function setColor(key, value) {
-        if (!isHex(value)) return false;
-        st[key] = value;
-        saveSettings();
+    function applyAll() {
         removeTheme();
         applyTheme();
         redraw();
         changed();
+    }
+
+    // ---------- mutations (no save, only preview) ----------
+    function setColor(key, value) {
+        if (!isHex(value)) return false;
+        st[key] = value;
+        applyAll();
+        return true;
+    }
+
+    function setNumber(key, value) {
+        var def = null;
+        NUMBER_KEYS.forEach(function (k) { if (k[0] === key) def = k; });
+        if (!def) return false;
+        st[key] = clamp(value, def[2], def[3]);
+        applyAll();
+        return true;
+    }
+
+    function setText(key, value) {
+        value = String(value || "").trim();
+        if (key === "bgImage" && value && !isUrl(value)) return false;
+        st[key] = value;
+        applyAll();
         return true;
     }
 
     function resetAll() {
-        KEYS.forEach(function (k) { st[k[0]] = DEFAULTS[k[0]]; });
-        saveSettings();
-        removeTheme();
-        applyTheme();
-        redraw();
-        changed();
+        COLOR_KEYS.forEach(function (k) { st[k[0]] = DEFAULTS[k[0]]; });
+        NUMBER_KEYS.forEach(function (k) { st[k[0]] = DEFAULTS[k[0]]; });
+        TEXT_KEYS.forEach(function (k) { st[k[0]] = DEFAULTS[k[0]]; });
+        applyAll();
+    }
+
+    function resetKey(key) {
+        if (DEFAULTS[key] != null) st[key] = DEFAULTS[key];
+        applyAll();
+    }
+
+    // ---------- restart ----------
+    function restartDiscord() {
+        try {
+            if (RN.BackHandler && typeof RN.BackHandler.exitApp === "function") {
+                RN.BackHandler.exitApp();
+                return;
+            }
+        } catch (e) { }
+        try {
+            if (RN.NativeModules && RN.NativeModules.ExitModule && typeof RN.NativeModules.ExitModule.exitApp === "function") {
+                RN.NativeModules.ExitModule.exitApp();
+                return;
+            }
+        } catch (e) { }
+        try {
+            if (RN.NativeModules && RN.NativeModules.DiscordRestart && typeof RN.NativeModules.DiscordRestart.restart === "function") {
+                RN.NativeModules.DiscordRestart.restart();
+                return;
+            }
+        } catch (e) { }
+        try {
+            if (RN.NativeModules && RN.NativeModules.AppRestart && typeof RN.NativeModules.AppRestart.restart === "function") {
+                RN.NativeModules.AppRestart.restart();
+                return;
+            }
+        } catch (e) { }
+        try {
+            if (G.bunny && G.bunny.utils && typeof G.bunny.utils.restart === "function") {
+                G.bunny.utils.restart();
+                return;
+            }
+        } catch (e) { }
+        try {
+            var restartMod = metro.findByProps("restartApp");
+            if (restartMod && typeof restartMod.restartApp === "function") {
+                restartMod.restartApp();
+                return;
+            }
+        } catch (e) { }
+        // fallback: show toast
+        try { vendetta.ui.toasts.showToast("Restart Discord manually to apply"); } catch (e) { }
     }
 
     // ---------- UI ----------
@@ -206,17 +374,19 @@
         label: { color: TEXT, fontSize: 12, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.5 },
         muted: { color: MUTED, fontSize: 12 },
         card: { borderRadius: 16, overflow: "hidden", backgroundColor: CARD, borderWidth: 1, borderColor: BORDER, padding: 12, gap: 8 },
-        row: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, padding: 12, borderRadius: 12, backgroundColor: TILE },
         input: { color: TEXT, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, backgroundColor: TILE, borderWidth: 1, borderColor: BORDER, flex: 1 },
         swatch: { width: 34, height: 34, borderRadius: 17, borderWidth: 2, borderColor: BORDER },
-        swatchOn: { borderColor: TEXT, borderWidth: 3 },
+        smallSwatch: { width: 26, height: 26, borderRadius: 13, borderWidth: 2, borderColor: BORDER },
+        smallSwatchOn: { borderColor: TEXT, borderWidth: 3 },
         pill: { paddingHorizontal: 14, paddingVertical: 7, borderRadius: 99, borderWidth: 1.5, borderColor: BORDER, backgroundColor: TILE },
         on: { borderColor: BRAND, backgroundColor: "rgba(88, 101, 242, 0.25)" },
         buttons: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-        preview: { height: 120, borderRadius: 12, justifyContent: "center", alignItems: "center", borderWidth: 1, borderColor: BORDER },
-        previewText: { fontSize: 16, fontWeight: "700" },
-        previewMuted: { fontSize: 12 },
-        previewBtn: { paddingHorizontal: 14, paddingVertical: 6, borderRadius: 8, marginTop: 6 }
+        bar: { flexDirection: "row", gap: 8, paddingBottom: 8 },
+        saveBtn: { flex: 1, alignItems: "center", paddingVertical: 12, borderRadius: 12, backgroundColor: BRAND },
+        saveText: { color: "#ffffff", fontWeight: "700", fontSize: 14 },
+        restartBtn: { alignItems: "center", paddingVertical: 12, borderRadius: 12, backgroundColor: "#3ba55d" },
+        discardBtn: { alignItems: "center", paddingVertical: 12, borderRadius: 12, backgroundColor: "#4e5058" },
+        preview: { height: 140, borderRadius: 12, justifyContent: "center", alignItems: "center", borderWidth: 1, borderColor: BORDER, overflow: "hidden" }
     });
 
     var SWATCHES = ["#1e1f22", "#2b2d31", "#313338", "#444444", "#e6e6e6", "#b5bac1", "#5865f2", "#ed4245", "#3ba55d", "#eb459e", "#f0b232", "#00a8fc", "#ffffff", "#111214"];
@@ -231,6 +401,7 @@
         var label = p.label;
         var vs = React.useState(st[key]);
         var v = vs[0];
+        React.useEffect(function () { vs[1](st[key]); }, [st[key]]);
         function commit(val) {
             if (isHex(val)) {
                 setColor(key, val);
@@ -240,7 +411,9 @@
             }
         }
         return h(RN.View, { style: { gap: 6 } },
-            h(RN.Text, { style: styles.label }, label),
+            h(RN.View, { style: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" } },
+                h(RN.Text, { style: styles.label }, label),
+                h(Pill, { label: "Reset", onPress: function () { resetKey(key); vs[1](st[key]); } })),
             h(RN.View, { style: { flexDirection: "row", gap: 8, alignItems: "center" } },
                 h(RN.View, { style: [styles.swatch, { backgroundColor: st[key] }] }),
                 h(RN.TextInput, {
@@ -260,26 +433,84 @@
                     return h(RN.Pressable, {
                         key: c,
                         onPress: function () { setColor(key, c); vs[1](c); },
-                        style: [styles.swatch, { width: 26, height: 26, borderRadius: 13, backgroundColor: c }, st[key] === c && styles.swatchOn]
+                        style: [styles.smallSwatch, { backgroundColor: c }, st[key] === c && styles.smallSwatchOn]
                     });
                 })));
     }
 
+    function NumberRow(p) {
+        var key = p.k;
+        var label = p.label;
+        var lo = p.lo, hi = p.hi;
+        var vs = React.useState(String(st[key]));
+        var v = vs[0];
+        React.useEffect(function () { vs[1](String(st[key])); }, [st[key]]);
+        function commit(val) {
+            var n = clamp(val, lo, hi);
+            setNumber(key, n);
+            vs[1](String(n));
+        }
+        return h(RN.View, { style: { gap: 6 } },
+            h(RN.View, { style: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" } },
+                h(RN.Text, { style: styles.label }, label),
+                h(RN.Text, { style: styles.muted }, String(st[key]))),
+            h(RN.View, { style: { flexDirection: "row", gap: 8, alignItems: "center" } },
+                h(Pill, { label: "-", onPress: function () { commit(st[key] - 1); } }),
+                h(RN.TextInput, {
+                    value: v,
+                    onChangeText: vs[1],
+                    onEndEditing: function () { commit(v); },
+                    onSubmitEditing: function () { commit(v); },
+                    keyboardType: "numeric",
+                    style: styles.input
+                }),
+                h(Pill, { label: "+", onPress: function () { commit(st[key] + 1); } })));
+    }
+
+    function TextRow(p) {
+        var key = p.k;
+        var label = p.label;
+        var ph = p.ph;
+        var vs = React.useState(String(st[key] || ""));
+        var v = vs[0];
+        React.useEffect(function () { vs[1](String(st[key] || "")); }, [st[key]]);
+        function commit(val) {
+            var ok = setText(key, val);
+            if (!ok) vs[1](st[key]);
+        }
+        return h(RN.View, { style: { gap: 6 } },
+            h(RN.View, { style: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" } },
+                h(RN.Text, { style: styles.label }, label),
+                h(Pill, { label: "Reset", onPress: function () { resetKey(key); vs[1](st[key] || ""); } })),
+            h(RN.TextInput, {
+                value: v,
+                onChangeText: vs[1],
+                onEndEditing: function () { commit(v); },
+                onSubmitEditing: function () { commit(v); },
+                placeholder: ph,
+                placeholderTextColor: "#949ba4",
+                autoCapitalize: "none",
+                autoCorrect: false,
+                style: styles.input
+            }));
+    }
+
     function Preview() {
         return h(RN.View, { style: [styles.preview, { backgroundColor: st.bg }] },
+            st.bgImage ? h(RN.Image, { source: { uri: st.bgImage }, style: { position: "absolute", left: 0, top: 0, right: 0, bottom: 0 }, resizeMode: "cover" }) : null,
             h(RN.View, { style: { padding: 12, gap: 6, alignItems: "center" } },
-                h(RN.Text, { style: [styles.previewText, { color: st.text }] }, "Preview"),
-                h(RN.Text, { style: [styles.previewMuted, { color: st.textMuted }] }, "Muted text on background"),
+                h(RN.Text, { style: { color: st.text, fontSize: st.fontSize, fontFamily: st.fontFamily || undefined, fontWeight: "700" } }, "Preview"),
+                h(RN.Text, { style: { color: st.textMuted, fontSize: Math.max(10, st.fontSize - 2), fontFamily: st.fontFamily || undefined } }, "Muted text on background"),
                 h(RN.View, { style: { flexDirection: "row", gap: 8 } },
-                    h(RN.View, { style: { paddingHorizontal: 14, paddingVertical: 6, borderRadius: 8, backgroundColor: st.accent } },
-                        h(RN.Text, { style: { color: "#ffffff", fontWeight: "700" } }, "Accent")),
-                    h(RN.View, { style: { paddingHorizontal: 14, paddingVertical: 6, borderRadius: 8, backgroundColor: st.surface } },
-                        h(RN.Text, { style: { color: st.text } }, "Surface"))),
+                    h(RN.View, { style: { paddingHorizontal: 14, paddingVertical: 6, borderRadius: st.radius, backgroundColor: st.accent } },
+                        h(RN.Text, { style: { color: "#ffffff", fontWeight: "700", fontSize: st.fontSize } }, "Accent")),
+                    h(RN.View, { style: { paddingHorizontal: 14, paddingVertical: 6, borderRadius: st.radius, backgroundColor: st.surface } },
+                        h(RN.Text, { style: { color: st.text, fontSize: st.fontSize } }, "Surface"))),
                 h(RN.View, { style: { flexDirection: "row", gap: 8, marginTop: 4 } },
-                    h(RN.View, { style: { paddingHorizontal: 12, paddingVertical: 5, borderRadius: 6, backgroundColor: st.danger } },
-                        h(RN.Text, { style: { color: "#ffffff", fontSize: 12 } }, "Danger")),
-                    h(RN.View, { style: { paddingHorizontal: 12, paddingVertical: 5, borderRadius: 6, backgroundColor: st.success } },
-                        h(RN.Text, { style: { color: "#ffffff", fontSize: 12 } }, "Success")))));
+                    h(RN.View, { style: { paddingHorizontal: 12, paddingVertical: 5, borderRadius: st.radius, backgroundColor: st.danger } },
+                        h(RN.Text, { style: { color: "#ffffff", fontSize: Math.max(10, st.fontSize - 2) } }, "Danger")),
+                    h(RN.View, { style: { paddingHorizontal: 12, paddingVertical: 5, borderRadius: st.radius, backgroundColor: st.success } },
+                        h(RN.Text, { style: { color: "#ffffff", fontSize: Math.max(10, st.fontSize - 2) } }, "Success")))));
     }
 
     function Page() {
@@ -289,22 +520,39 @@
             listeners.push(fn);
             return function () { listeners.splice(listeners.indexOf(fn), 1); };
         }, []);
-        return h(RN.ScrollView, { style: { flex: 1 }, contentContainerStyle: { gap: 12, paddingBottom: 80 }, keyboardShouldPersistTaps: "handled" },
-            h(Preview, null),
-            h(RN.View, { style: styles.card },
-                KEYS.map(function (k) {
-                    return h(ColorRow, { key: k[0], k: k[0], label: k[1] });
-                })),
-            h(RN.View, { style: styles.buttons },
-                h(Pill, { label: "Reset to defaults", onPress: resetAll })),
-            h(RN.Text, { style: styles.muted }, "Colors apply locally. Other people still see Discord's normal theme."));
+
+        var dirty = JSON.stringify(st) !== JSON.stringify(savedSt);
+
+        return h(RN.View, { style: { flex: 1 } },
+            h(RN.View, { style: styles.bar },
+                h(RN.Pressable, {
+                    style: styles.saveBtn,
+                    onPress: function () { saveAll(); changed(); try { vendetta.ui.toasts.showToast("Saved"); } catch (e) { } }
+                }, h(RN.Text, { style: styles.saveText }, dirty ? "Save changes *" : "Saved")),
+                h(RN.Pressable, {
+                    style: styles.restartBtn,
+                    onPress: function () { saveAll(); restartDiscord(); }
+                }, h(RN.Text, { style: styles.saveText }, "Save & Restart")),
+                h(RN.Pressable, {
+                    style: styles.discardBtn,
+                    onPress: function () { discard(); try { vendetta.ui.toasts.showToast("Discarded"); } catch (e) { } }
+                }, h(RN.Text, { style: styles.saveText }, "Discard"))),
+            h(RN.ScrollView, { style: { flex: 1 }, contentContainerStyle: { gap: 12, paddingBottom: 80 }, keyboardShouldPersistTaps: "handled" },
+                h(Preview, null),
+                h(RN.View, { style: styles.card },
+                    COLOR_KEYS.map(function (k) { return h(ColorRow, { key: k[0], k: k[0], label: k[1] }); })),
+                h(RN.View, { style: styles.card },
+                    NUMBER_KEYS.map(function (k) { return h(NumberRow, { key: k[0], k: k[0], label: k[1], lo: k[2], hi: k[3] }); })),
+                h(RN.View, { style: styles.card },
+                    TEXT_KEYS.map(function (k) { return h(TextRow, { key: k[0], k: k[0], label: k[1], ph: k[2] }); })),
+                h(RN.View, { style: styles.buttons },
+                    h(Pill, { label: "Reset everything", onPress: resetAll })),
+                h(RN.Text, { style: styles.muted }, "Changes apply locally. Press Save to keep them after restart.")));
     }
 
     function Settings() {
         var navigation = null;
-        try {
-            navigation = common.NavigationNative.useNavigation();
-        } catch (e) { }
+        try { navigation = common.NavigationNative.useNavigation(); } catch (e) { }
         return h(RN.View, { style: { padding: 12, gap: 10 } },
             h(RN.Pressable, {
                 style: [styles.pill, styles.on, { alignItems: "center", paddingVertical: 12 }],
@@ -313,7 +561,7 @@
             h(RN.Text, { style: styles.muted }, "Also opens from the ✨ button in the chat bar, and from Settings → " + NAME + "."));
     }
 
-    // ---------- open page ----------
+    // ---------- open page / settings row / chat button ----------
     function openPage(navigation) {
         var render = function () { return h(Page, null); };
         if (navigation && typeof navigation.push === "function") {
@@ -334,14 +582,11 @@
         });
     }
 
-    // ---------- chat bar button + settings row ----------
     function findFile(path) {
         try {
             var b = G.bunny;
             return b && b.metro && typeof b.metro.findByFilePath === "function" ? b.metro.findByFilePath(path) : undefined;
-        } catch (e) {
-            return undefined;
-        }
+        } catch (e) { return undefined; }
     }
 
     function afterRender(mod, key, cb) {
@@ -415,8 +660,13 @@
         try { fn(); } catch (e) { log.warn(NAME + ": " + what + " unavailable", e); }
     }
 
+    // ---------- lifecycle ----------
     return {
         onLoad: function () {
+            var UserStore = metro.findByStoreName("UserStore");
+            var u = UserStore && UserStore.getCurrentUser ? UserStore.getCurrentUser() : null;
+            owner = u && u.id ? u.id : null;
+            loadFor(owner);
             applyTheme();
             optional("Chat bar button", addChatButton);
             optional("Settings row", addSettingsRow);

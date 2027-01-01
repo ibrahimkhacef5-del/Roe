@@ -1,13 +1,13 @@
 {
     "name": "FullTheme",
-    "description": "Local color theme for Discord: background, surface, text, accent, danger, success, border. Only you see it.",
+    "description": "Full UI theme: colors, font size, font family, border radius, background image. With color pickers and save/restart buttons. Only you see it.",
     "authors": [
         {
-            "name": "you"
+            "name": "ibrahimkhacef5-del"
         }
     ],
     "main": "index.js",
-    "hash": "d65930a34412623b75ff95b96628478d49e56f6cc91af31948a28507cf23183c",
+    "hash": "7f21ebfbf92521acea60168df62f61fe8150b9104d6566a20c43be6c39b43181",
     "vendetta": {
         "icon": "ic_paint_palette_24px"
     }
